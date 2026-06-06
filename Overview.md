@@ -23,71 +23,37 @@ This document provides a comprehensive architectural blueprint for building a pr
 
 ### High-Level Architecture Diagram
 
-┌─────────────────────────────────────────────────────────────────┐
-│                        Client Applications                        │
-│  (Web, Mobile, Desktop, SPAs, Native Apps, Third-party Services) │
-└──────────────────┬──────────────────────────────────────────────┘
-                   │
-        ┌──────────┴──────────┐
-        │ OAuth 2.0 / OIDC    │ SAML 2.0
-        │ Bearer Tokens       │ Assertions
-        │ ID/Access Tokens    │ Attributes
-        └──────────┬──────────┘
-                   │
-┌──────────────────▼────────────────────────────────────────────────┐
-│                    IdP Gateway / Load Balancer                     │
-│                    (Rate Limiting, Routing)                        │
-└──────────────────┬────────────────────────────────────────────────┘
-                   │
-┌──────────────────▼────────────────────────────────────────────────┐
-│                      Core IdP Services                             │
-├─────────────────────────────────────────────────────────────────┤
-│ ┌─────────────────┐ ┌──────────────────┐ ┌──────────────────┐  │
-│ │ Auth Service    │ │ Token Service    │ │ OIDC/OAuth       │  │
-│ │ (Login, MFA)    │ │ (Generation,     │ │ Service          │  │
-│ │                 │ │ Validation)      │ │                  │  │
-│ └─────────────────┘ └──────────────────┘ └──────────────────┘  │
-│                                                                  │
-│ ┌─────────────────┐ ┌──────────────────┐ ┌──────────────────┐  │
-│ │ User Service    │ │ Group/Org        │ │ Provisioning     │  │
-│ │ (CRUD, Profile) │ │ Service          │ │ Service (SCIM)   │  │
-│ │                 │ │                  │ │                  │  │
-│ └─────────────────┘ └──────────────────┘ └──────────────────┘  │
-│                                                                  │
-│ ┌─────────────────┐ ┌──────────────────┐ ┌──────────────────┐  │
-│ │ Consent/        │ │ Application      │ │ Policy Engine    │  │
-│ │ Authorization   │ │ Service          │ │ (Adaptive Auth)  │  │
-│ │ Service         │ │                  │ │                  │  │
-│ └─────────────────┘ └──────────────────┘ └──────────────────┘  │
-└──────────────────┬────────────────────────────────────────────┘
-                   │
-        ┌──────────┴──────────────────────┐
-        │                                  │
-┌───────▼─────────┐            ┌──────────▼────────┐
-│  Primary Data   │            │  Cache Layer      │
-│  Stores         │            │  (Redis)          │
-│  (PostgreSQL)   │            │                   │
-│                 │            │ • Session tokens  │
-│ • Tenants       │            │ • User sessions   │
-│ • Users         │            │ • Device states   │
-│ • Apps          │            │ • MFA cache       │
-│ • Credentials   │            │ • Rate limiting   │
-│ • Groups        │            │                   │
-│ • Policies      │            └───────────────────┘
-│ • Logs          │
-│ • Consents      │
-└─────────────────┘
+```mermaid
+flowchart TB
+  Clients["Client Applications<br/>(Web · Mobile · Desktop · SPAs · Native · Third-party)"]
 
-        │
-        │ Federation
-        │
-┌───────▼─────────────────────┐
-│  External IdP Integration    │
-│ • LDAP/AD connectors         │
-│ • Federated SAML providers   │
-│ • Enterprise SSO             │
-│ • Social providers           │
-└─────────────────────────────┘
+  Clients -->|"OAuth 2.0 / OIDC · SAML 2.0<br/>Bearer · ID/Access tokens · Assertions"| GW
+
+  GW["IdP Gateway / Load Balancer<br/>(Rate limiting, routing)"]
+
+  subgraph Core["Core IdP Services"]
+    direction TB
+    Auth["Auth Service<br/>(Login, MFA)"]
+    Token["Token Service<br/>(Generation, validation)"]
+    OIDC["OIDC / OAuth Service"]
+    User["User Service<br/>(CRUD, profile)"]
+    GroupOrg["Group / Org Service"]
+    SCIM["Provisioning Service (SCIM)"]
+    Consent["Consent / Authorization Service"]
+    AppSvc["Application Service"]
+    Policy["Policy Engine<br/>(Adaptive Auth)"]
+  end
+
+  GW --> Core
+
+  PG[("Primary Data Store — PostgreSQL<br/>Tenants · Users · Apps · Credentials<br/>Groups · Policies · Logs · Consents")]
+  Redis[("Cache Layer — Redis<br/>Session tokens · User sessions<br/>Device states · MFA cache · Rate limiting")]
+
+  Core --> PG
+  Core --> Redis
+
+  PG -.->|Federation| Ext["External IdP Integration<br/>LDAP/AD · Federated SAML · Enterprise SSO · Social"]
+```
 
 ### Core Principles
 
@@ -369,155 +335,141 @@ GET /api/v1/audit/events/{event_id}
 
 ### Entity Relationship Diagram (ERD)
 
-┌─────────────────┐
-│   Tenants       │
-├─────────────────┤
-│ id (PK)         │
-│ name            │
-│ status          │
-│ created_at      │
-│ updated_at      │
-│ encryption_key  │
-└────────┬────────┘
-         │ 1:N
-         │
-    ┌────┴─────────────────┬────────────┬─────────────┐
-    │                      │            │             │
-┌───▼──────────┐  ┌────────▼─────┐  ┌──▼───────┐  ┌──▼──────────┐
-│   Users      │  │  Organizations│  │ Groups   │  │ Applications│
-├──────────────┤  ├───────────────┤  ├──────────┤  ├─────────────┤
-│ id (PK)      │  │ id (PK)       │  │ id (PK)  │  │ id (PK)     │
-│ tenant_id(FK)│  │ tenant_id(FK) │  │ tenant_id│  │ tenant_id(FK)
-│ email        │  │ name          │  │ name     │  │ name        │
-│ phone        │  │ parent_id(FK) │  │ org_id   │  │ type        │
-│ name         │  │ metadata      │  │ members  │  │ client_id   │
-│ status       │  │ created_at    │  │ roles    │  │ secret      │
-│ password     │  │ updated_at    │  │ created_ │  │ redirect_uri
-│ attributes   │  └───────────────┘  │ at       │  │ settings    │
-│ created_at   │                     │ updated_ │  │ created_at  │
-│ updated_at   │                     │ at       │  │ updated_at  │
-└───┬──────────┘                     └──────────┘  └─────────────┘
-    │
-    │ N:M
-    │
-┌───▼──────────────────┐
-│ UserGroupMembership  │
-├──────────────────────┤
-│ id (PK)              │
-│ user_id (FK)         │
-│ group_id (FK)        │
-│ tenant_id (FK)       │
-│ assigned_at          │
-│ assigned_by          │
-└──────────────────────┘
+```mermaid
+erDiagram
+  TENANTS ||--o{ USERS : has
+  TENANTS ||--o{ ORGANIZATIONS : has
+  TENANTS ||--o{ GROUPS : has
+  TENANTS ||--o{ APPLICATIONS : has
+  TENANTS ||--o{ POLICIES : has
+  TENANTS ||--o{ AUDIT_LOGS : has
+  TENANTS ||--o{ FEATURE_LICENSES : has
 
-┌─────────────────┐
-│  Credentials    │
-├─────────────────┤
-│ id (PK)         │
-│ user_id (FK)    │
-│ tenant_id (FK)  │
-│ type            ││ (password/webauthn/totp)
-│ encrypted_value │
-│ metadata        │
-│ created_at      │
-│ expires_at      │
-└─────────────────┘
+  ORGANIZATIONS ||--o{ GROUPS : contains
+  USERS ||--o{ USER_GROUP_MEMBERSHIP : maps
+  GROUPS ||--o{ USER_GROUP_MEMBERSHIP : maps
+  USERS ||--o{ CREDENTIALS : owns
+  USERS ||--o{ SESSIONS : opens
+  USERS ||--o{ REFRESH_TOKENS : holds
+  USERS ||--o{ CONSENT_RECORDS : grants
+  APPLICATIONS ||--o{ SESSIONS : scopes
+  APPLICATIONS ||--o{ REFRESH_TOKENS : scopes
+  APPLICATIONS ||--o{ CONSENT_RECORDS : receives
+  REFRESH_TOKENS ||--o{ REFRESH_TOKENS : rotates
 
-┌────────────────────────┐
-│  Sessions              │
-├────────────────────────┤
-│ id (PK)                │
-│ session_token (PK)     │
-│ user_id (FK)           │
-│ tenant_id (FK)         │
-│ application_id (FK)    │
-│ device_id              │
-│ ip_address             │
-│ user_agent             │
-│ status                 │
-│ authenticated_at       │
-│ expires_at             │
-│ last_activity          │
-│ revoked_at             │
-└────────────────────────┘
-
-┌────────────────────────┐
-│  RefreshTokens         │
-├────────────────────────┤
-│ id (PK)                │
-│ token_hash (UQ)        │
-│ user_id (FK)           │
-│ tenant_id (FK)         │
-│ application_id (FK)    │
-│ scope                  │
-│ revoked_at             │
-│ expires_at             │
-│ parent_token_id        │
-│ created_at             │
-│ used_at                │
-└────────────────────────┘
-
-┌─────────────────┐
-│ ConsentRecords  │
-├─────────────────┤
-│ id (PK)         │
-│ user_id (FK)    │
-│ tenant_id (FK)  │
-│ app_id (FK)     │
-│ scope           │
-│ given_at        │
-│ revoked_at      │
-│ ip_address      │
-│ user_agent      │
-└─────────────────┘
-
-┌──────────────────────┐
-│  Policies            │
-├──────────────────────┤
-│ id (PK)              │
-│ tenant_id (FK)       │
-│ name                 │
-│ description          │
-│ conditions (JSON)    │
-│ actions (JSON)       │
-│ priority             │
-│ enabled              │
-│ created_at           │
-│ updated_at           │
-└──────────────────────┘
-
-┌──────────────────────┐
-│  AuditLogs           │
-├──────────────────────┤
-│ id (PK)              │
-│ tenant_id (FK)       │
-│ event_type           │
-│ actor_id             │
-│ actor_type           │
-│ resource_id          │
-│ resource_type        │
-│ action               │
-│ changes (JSON)       │
-│ ip_address           │
-│ user_agent           │
-│ status               │
-│ error_message        │
-│ timestamp            │
-│ retention_until      │
-└──────────────────────┘
-
-┌──────────────────────┐
-│  FeatureLicenses     │
-├──────────────────────┤
-│ id (PK)              │
-│ tenant_id (FK)       │
-│ feature_id           │
-│ limit                │
-│ current_usage        │
-│ expires_at           │
-│ status               │
-└──────────────────────┘
+  TENANTS {
+    uuid id PK
+    string name
+    string status
+    uuid encryption_key_id
+    timestamptz created_at
+  }
+  USERS {
+    uuid id PK
+    uuid tenant_id FK
+    string email
+    string phone
+    string status
+    string password_hash
+    jsonb attributes
+  }
+  ORGANIZATIONS {
+    uuid id PK
+    uuid tenant_id FK
+    string name
+    uuid parent_id FK
+    jsonb metadata
+  }
+  GROUPS {
+    uuid id PK
+    uuid tenant_id FK
+    uuid org_id FK
+    string name
+    bool is_dynamic
+  }
+  APPLICATIONS {
+    uuid id PK
+    uuid tenant_id FK
+    string name
+    string type
+    string client_id
+    string client_secret_hash
+    array redirect_uris
+    jsonb settings
+  }
+  USER_GROUP_MEMBERSHIP {
+    uuid id PK
+    uuid tenant_id FK
+    uuid user_id FK
+    uuid group_id FK
+    string role
+    timestamptz assigned_at
+  }
+  CREDENTIALS {
+    uuid id PK
+    uuid tenant_id FK
+    uuid user_id FK
+    string type
+    text encrypted_value
+    timestamptz expires_at
+  }
+  SESSIONS {
+    uuid id PK
+    uuid tenant_id FK
+    uuid user_id FK
+    uuid application_id FK
+    string device_id
+    inet ip_address
+    string status
+    timestamptz expires_at
+  }
+  REFRESH_TOKENS {
+    uuid id PK
+    uuid tenant_id FK
+    uuid user_id FK
+    uuid application_id FK
+    string token_hash UK
+    uuid family_id
+    uuid parent_token_id FK
+    string scope
+    timestamptz revoked_at
+  }
+  CONSENT_RECORDS {
+    uuid id PK
+    uuid tenant_id FK
+    uuid user_id FK
+    uuid application_id FK
+    string scope
+    timestamptz given_at
+    timestamptz revoked_at
+  }
+  POLICIES {
+    uuid id PK
+    uuid tenant_id FK
+    string name
+    jsonb conditions
+    jsonb actions
+    int priority
+    bool enabled
+  }
+  AUDIT_LOGS {
+    bigserial id PK
+    uuid tenant_id FK
+    string event_type
+    uuid actor_id
+    string resource_type
+    string action
+    timestamptz timestamp
+  }
+  FEATURE_LICENSES {
+    uuid id PK
+    uuid tenant_id FK
+    string feature_id
+    int limit
+    int current_usage
+    timestamptz expires_at
+  }
+```
 
 ### Core Tables: Detailed Schema
 
@@ -1189,47 +1141,24 @@ Response (201 Created):
 
 ### OAuth 2.0 Authorization Code Flow with PKCE (Recommended)
 
-┌──────────────────┐
-│  User/Browser    │
-└────────┬─────────┘
-         │
-         │ 1. Click "Sign In"
-         ▼
-    ┌─────────────────────────────────────┐
-    │ Client Application (SPA/Native)     │
-    └─────────────────────────────────────┘
-         │
-         │ 2. Generate code_verifier, code_challenge
-         │ 3. Redirect to /oauth/authorize
-         ▼
-    ┌──────────────────────┐
-    │  IdP (Authorization  │
-    │  Server)             │
-    └──────────────────────┘
-         │
-         │ 4. User authenticates
-         │ 5. MFA check (if required)
-         │ 6. Show consent screen
-         │
-         │ 7. Redirect with code
-         ▼
-    ┌─────────────────────────────────────┐
-    │ Client Redirect URI                 │
-    └─────────────────────────────────────┘
-         │
-         │ 8. Client exchanges code + verifier for tokens
-         ▼
-    ┌──────────────────────┐
-    │  IdP Token Endpoint  │
-    └──────────────────────┘
-         │
-         │ 9. Return access_token, id_token, refresh_token
-         ▼
-    ┌─────────────────────────────────────┐
-    │ Client (now authenticated)          │
-    │ • Access user resources             │
-    │ • Call protected APIs               │
-    └─────────────────────────────────────┘
+```mermaid
+sequenceDiagram
+    actor U as User / Browser
+    participant C as Client App (SPA/Native)
+    participant IdP as IdP Authorization Server
+    participant T as IdP Token Endpoint
+
+    U->>C: 1. Click "Sign In"
+    C->>C: 2. Generate code_verifier + code_challenge
+    C->>IdP: 3. Redirect to /oauth/authorize (code_challenge, S256)
+    IdP->>U: 4. Authenticate (login)
+    IdP->>U: 5. MFA check (if required)
+    IdP->>U: 6. Show consent screen
+    IdP-->>C: 7. Redirect to redirect_uri with code
+    C->>T: 8. Exchange code + code_verifier for tokens
+    T-->>C: 9. access_token, id_token, refresh_token
+    Note over C: Client is now authenticated —<br/>access resources, call protected APIs
+```
 
 **Implementation Details:**
 
@@ -1277,83 +1206,45 @@ Step 7: Client stores tokens and uses access_token for API calls
 
 ### Multi-Factor Authentication (MFA) Flow
 
-┌──────────────────┐
-│  User            │
-└────────┬─────────┘
-         │
-         │ 1. POST /api/v1/auth/authenticate
-         │    { username, password, device_id }
-         ▼
-    ┌──────────────────────┐
-    │  Auth Service        │
-    └──────────────────────┘
-         │
-         │ 2. Validate password
-         │ 3. Check if MFA enabled for user
-         │ 4. Return mfa_required=true
-         │
-         │ 5. Generate MFA challenge
-         │ 6. Send MFA code (TOTP, SMS, Push)
-         │
-         │ 7. Return authentication_id
-         ▼
-    ┌──────────────────────┐
-    │  User enters MFA     │
-    │  code from device    │
-    └──────────────────────┘
-         │
-         │ 8. POST /api/v1/auth/mfa/verify
-         │    { authentication_id, mfa_code, method }
-         ▼
-    ┌──────────────────────┐
-    │  Auth Service        │
-    │  validates code      │
-    └──────────────────────┘
-         │
-         │ 9. Check code expiry, attempts
-         │ 10. Validate TOTP/WebAuthn signature
-         │ 11. Mark session as fully authenticated
-         │ 12. Issue tokens
-         ▼
-    ┌──────────────────────┐
-    │  Return tokens       │
-    │  + session_id        │
-    └──────────────────────┘
+```mermaid
+sequenceDiagram
+    actor U as User
+    participant A as Auth Service
+
+    U->>A: 1. POST /api/v1/auth/authenticate<br/>{ username, password, device_id }
+    A->>A: 2. Validate password
+    A->>A: 3. Check if MFA enabled
+    A-->>U: 4-7. mfa_required=true + authentication_id<br/>(challenge sent via TOTP/SMS/Push)
+    U->>A: 8. POST /api/v1/auth/mfa/verify<br/>{ authentication_id, mfa_code, method }
+    A->>A: 9. Check code expiry + attempts
+    A->>A: 10. Validate TOTP/WebAuthn signature
+    A->>A: 11. Mark session fully authenticated
+    A-->>U: 12. Issue tokens + session_id
+```
 
 ### Refresh Token Rotation Flow
 
-Client has:
-  access_token (expires in 1 hour)
-  refresh_token
+```mermaid
+sequenceDiagram
+    participant C as Client
+    participant IdP as IdP Token Endpoint
+    participant Admin as Admin / Alerting
 
-Time: 55 minutes after authentication
-  access_token approaching expiry
+    Note over C: Holds access_token (~1h) + refresh_token<br/>~55 min in: access_token nearing expiry
+    C->>IdP: POST /oauth/token<br/>grant_type=refresh_token, client_id, old_refresh_token
 
-Client Action:
-  POST /oauth/token
-    grant_type=refresh_token
-    client_id=xxx
-    refresh_token=old_refresh_token
+    rect rgb(238, 246, 255)
+    Note over IdP: Validation<br/>✓ valid ✓ not revoked ✓ not expired<br/>✓ family check (replay) ✓ client_id matches
+    end
 
-IdP Validation:
-  ✓ Check refresh_token valid
-  ✓ Check refresh_token not revoked
-  ✓ Check refresh_token not expired
-  ✓ Check refresh_token family (detect replay attacks)
-  ✓ Verify client_id matches
-
-IdP Response:
-  {
-    "access_token": "new_jwt",
-    "refresh_token": "new_refresh_token", -- rotated!
-    "expires_in": 3600
-  }
-
-⚠️  Token Family Rotation Detection:
-    If old_refresh_token used twice:
-    - All tokens in family are revoked
-    - Alerts admin (potential token theft)
-    - Requires re-authentication
+    alt Token valid (first use)
+        IdP-->>C: access_token (new) + refresh_token (rotated) + expires_in=3600
+    else old_refresh_token replayed (used twice)
+        IdP->>IdP: Revoke entire token family
+        IdP->>Admin: Alert — potential token theft
+        IdP-->>C: 400 invalid_grant — re-authentication required
+    end
+```
 
 ---
 
@@ -1855,48 +1746,29 @@ data:
 
 ### High Availability Setup
 
-┌──────────────────────────────────────────────────┐
-│           CDN (CloudFront/Akamai)                │
-│        .well-known/openid-configuration          │
-│        Static assets (logos, styles)             │
-└──────────────────┬───────────────────────────────┘
-                   │
-        ┌──────────┴──────────┐
-        │                     │
-┌───────▼────────┐   ┌────────▼──────────┐
-│  Region 1      │   │  Region 2         │
-│  (us-east-1)   │   │  (eu-west-1)      │
-└───────┬────────┘   └────────┬──────────┘
-        │                     │
-    Load Balancer         Load Balancer
-        │                     │
-   Services:              Services:
-   - Auth               - Auth
-   - Token              - Token
-   - Users              - Users
-   - Apps               - Apps
-        │                     │
-    ┌───▼────────────────────▼─┐
-    │  Primary Database         │
-    │  (PostgreSQL 15)          │
-    │  Multi-Master Replication │
-    │  Synchronous              │
-    └───┬────────────────────┬──┘
-        │                    │
-    ┌───▼────┐         ┌────▼───┐
-    │ Replica │         │ Replica │
-    │ (R1)    │         │ (R2)    │
-    └─────────┘         └─────────┘
+```mermaid
+flowchart TB
+  CDN["CDN (CloudFront / Akamai)<br/>.well-known/openid-configuration · static assets"]
 
-┌────────────────────────────────────┐
-│  Distributed Cache (Redis Cluster) │
-│  3-node minimum (multi-region)     │
-└────────────────────────────────────┘
+  CDN --> LB1 & LB2
 
-┌────────────────────────────────────┐
-│  Event Bus (RabbitMQ/Kafka)        │
-│  Multi-region replication          │
-└────────────────────────────────────┘
+  subgraph R1["Region 1 — us-east-1"]
+    LB1["Load Balancer"] --> S1["Services<br/>Auth · Token · Users · Apps"]
+  end
+  subgraph R2["Region 2 — eu-west-1"]
+    LB2["Load Balancer"] --> S2["Services<br/>Auth · Token · Users · Apps"]
+  end
+
+  S1 --> DB[("Primary Database — PostgreSQL 15<br/>Multi-master, synchronous replication")]
+  S2 --> DB
+  DB --> Rep1[("Replica R1")]
+  DB --> Rep2[("Replica R2")]
+
+  S1 -.-> Redis[("Distributed Cache — Redis Cluster<br/>3-node minimum, multi-region")]
+  S2 -.-> Redis
+  S1 -.-> Bus[["Event Bus — RabbitMQ / Kafka<br/>Multi-region replication"]]
+  S2 -.-> Bus
+```
 
 ### Disaster Recovery Strategy
 
