@@ -1,7 +1,7 @@
 # Status Checklist — Identity Nest
 
-> Snapshot date: 2026-06-05. Cross-references [`plan_overview.md`](./plan_overview.md),
-> [`production_roadmap.md`](./production_roadmap.md), and the `docs/` guide set.
+> Snapshot date: 2026-06-05. Cross-references [`plan_overview.md`](Overview),
+> [`production_roadmap.md`](Roadmap), and the `docs/` guide set.
 > "Done" here means **verified in source**, not merely planned or entity-defined.
 
 ## Legend
